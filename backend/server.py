@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import base64
 import json
 import os
 import sys
+import tempfile
 import traceback
 import urllib.parse
 from dataclasses import asdict
@@ -35,17 +37,51 @@ from contract_tool import (  # type: ignore  # noqa: E402
     money_upper,
     parse_customer_text,
     parse_fragment_rows,
+    parse_order_image_rows,
+    record_quantification,
+    recognition_record_price,
     read_template_defaults,
+    run_ocr_best_effort,
     sanitize_filename,
     search_fabric_records,
+    search_fabric_records_smart_color,
     short_company_name,
     split_product_color,
+    YARD_PER_METER,
 )
 
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("CONTRACT_WEB_PORT", "8787"))
-FABRIC_RECORDS = load_fabric_database(DEFAULT_PRICE_DB)
+WEB_SETTINGS_PATH = ROOT / "web_settings.json"
+
+
+def default_web_settings() -> dict[str, Any]:
+    return {
+        "templatePath": str(DEFAULT_TEMPLATE),
+        "outputRoot": str(DEFAULT_CUSTOMER_ROOT),
+        "priceDbPath": str(DEFAULT_PRICE_DB),
+        "preferredPriceColumn": "默认净布KG价",
+    }
+
+
+def load_web_settings() -> dict[str, Any]:
+    settings = default_web_settings()
+    saved = read_json(WEB_SETTINGS_PATH, {})
+    if isinstance(saved, dict):
+        settings.update({key: value for key, value in saved.items() if value is not None})
+    return settings
+
+
+WEB_SETTINGS: dict[str, Any] = {}
+FABRIC_RECORDS: list[Any] = []
+
+
+def reload_fabric_records(path: str | Path | None = None) -> int:
+    global FABRIC_RECORDS
+    db_path = path or load_web_settings()["priceDbPath"]
+    FABRIC_RECORDS = load_fabric_database(db_path)
+    return len(FABRIC_RECORDS)
 
 
 def default_contract_no() -> str:
@@ -69,6 +105,10 @@ def read_json(path: Path, fallback: Any) -> Any:
 
 def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+WEB_SETTINGS = load_web_settings()
+FABRIC_RECORDS = load_fabric_database(WEB_SETTINGS["priceDbPath"])
 
 
 def row_to_payload(row: DetailRow) -> dict[str, Any]:
@@ -102,6 +142,65 @@ def row_from_payload(payload: dict[str, Any]) -> DetailRow:
         delivery_date=str(payload.get("delivery_date") or ""),
         remark=str(payload.get("remark") or ""),
     )
+
+
+def record_to_payload(record: Any) -> dict[str, Any]:
+    data = contract_asdict(record)
+    data["unit_price"] = recognition_record_price(record, data.get("color") or "", load_web_settings()["preferredPriceColumn"])
+    data["quantification_value"] = record_quantification(record) or 0
+    return data
+
+
+def save_base64_upload(filename: str, data: str) -> Path:
+    if "," in data and data.strip().startswith("data:"):
+        data = data.split(",", 1)[1]
+    suffix = Path(filename or "upload.png").suffix or ".png"
+    temp_dir = Path(tempfile.mkdtemp(prefix="contract_web_upload_"))
+    path = temp_dir / sanitize_filename(f"upload{suffix}")
+    path.write_bytes(base64.b64decode(data))
+    return path
+
+
+def convert_units(payload: dict[str, Any]) -> dict[str, Any]:
+    fabric_no = str(payload.get("fabricNo") or "")
+    color = str(payload.get("color") or "")
+    matches = search_fabric_records_smart_color(FABRIC_RECORDS, fabric_no, color, limit=1) if fabric_no else []
+    if not matches and fabric_no:
+        matches = search_fabric_records(FABRIC_RECORDS, fabric_no, "", limit=1)
+    record = matches[0] if matches else None
+    quantification = float(payload.get("quantification") or 0) or (record_quantification(record) or 0)
+    kg_price = float(payload.get("kgPrice") or 0) or (recognition_record_price(record, color, load_web_settings()["preferredPriceColumn"]) if record else 0)
+    piece_weight = float(payload.get("pieceWeight") or 0)
+    amount = float(payload.get("amount") or 0)
+    unit = str(payload.get("unit") or "kg")
+    if quantification <= 0:
+        raise ValueError("请先填写量化值，或输入能匹配数据库的面料编号。")
+    if unit == "meter":
+        kg = amount / quantification
+    elif unit == "yard":
+        kg = (amount / YARD_PER_METER) / quantification
+    elif unit == "pieces":
+        if piece_weight <= 0:
+            raise ValueError("用条数换算时，请填写参考条重。")
+        kg = amount * piece_weight
+    else:
+        kg = amount
+    meter = kg * quantification
+    yard = meter * YARD_PER_METER
+    pieces = kg / piece_weight if piece_weight > 0 else 0
+    meter_price = kg_price / quantification if kg_price else 0
+    yard_price = meter_price / YARD_PER_METER if meter_price else 0
+    return {
+        "kg": round(kg, 3),
+        "meter": round(meter, 3),
+        "yard": round(yard, 3),
+        "pieces": round(pieces, 3) if pieces else 0,
+        "kgPrice": round(kg_price, 3),
+        "meterPrice": round(meter_price, 3),
+        "yardPrice": round(yard_price, 3),
+        "quantification": round(quantification, 3),
+        "matchedRecord": record_to_payload(record) if record else None,
+    }
 
 
 def customer_from_payload(payload: dict[str, Any]) -> CustomerInfo:
@@ -157,15 +256,22 @@ class ContractWebHandler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(parsed.query)
             if path == "/api/health":
                 return json_response(self, {"ok": True, "records": len(FABRIC_RECORDS), "toolDir": str(DEFAULT_DESKTOP_TOOL_DIR)})
+            if path == "/api/settings":
+                settings = load_web_settings()
+                settings["fabricCount"] = len(FABRIC_RECORDS)
+                return json_response(self, settings)
             if path == "/api/defaults":
+                settings = load_web_settings()
                 return json_response(
                     self,
                     {
                         "contractNo": default_contract_no(),
                         "signDate": default_sign_date(),
                         "signPlace": "佛山",
-                        "templatePath": str(DEFAULT_TEMPLATE),
-                        "outputRoot": str(DEFAULT_CUSTOMER_ROOT),
+                        "templatePath": settings["templatePath"],
+                        "outputRoot": settings["outputRoot"],
+                        "priceDbPath": settings["priceDbPath"],
+                        "preferredPriceColumn": settings["preferredPriceColumn"],
                         "fabricCount": len(FABRIC_RECORDS),
                         "profiles": read_json(CUSTOMER_PROFILE_PATH, []),
                         "history": read_json(CONTRACT_HISTORY_PATH, []),
@@ -175,7 +281,7 @@ class ContractWebHandler(BaseHTTPRequestHandler):
                 q = query.get("q", [""])[0]
                 color = query.get("color", [""])[0]
                 matches = search_fabric_records(FABRIC_RECORDS, q, color, limit=60)
-                return json_response(self, [contract_asdict(item) for item in matches])
+                return json_response(self, [record_to_payload(item) for item in matches])
             if path == "/api/download":
                 requested = Path(query.get("path", [""])[0])
                 if not requested.exists():
@@ -206,16 +312,54 @@ class ContractWebHandler(BaseHTTPRequestHandler):
                 rows, warnings, _matches = parse_fragment_rows(
                     str(payload.get("text") or ""),
                     FABRIC_RECORDS,
-                    str(payload.get("priceColumn") or "默认净布KG价"),
+                    str(payload.get("priceColumn") or load_web_settings()["preferredPriceColumn"]),
                 )
                 return json_response(self, {"rows": [row_to_payload(row) for row in aggregate_rows(rows)], "warnings": warnings})
             if path == "/api/parse-customer":
                 info = parse_customer_text(str(payload.get("text") or ""))
                 return json_response(self, {"customer": contract_asdict(info)})
+            if path == "/api/ocr":
+                upload_path = save_base64_upload(str(payload.get("filename") or "upload.png"), str(payload.get("data") or ""))
+                try:
+                    text, diagnostics = run_ocr_best_effort(upload_path)
+                    kind = str(payload.get("kind") or "order")
+                    if kind == "customer":
+                        info = parse_customer_text(text)
+                        return json_response(self, {"rawText": text, "diagnostics": diagnostics, "customer": contract_asdict(info), "warnings": []})
+                    defaults = read_template_defaults(load_web_settings()["templatePath"])
+                    image_rows = parse_order_image_rows(upload_path, defaults)
+                    rows, warnings, _matches = parse_fragment_rows(text, FABRIC_RECORDS, load_web_settings()["preferredPriceColumn"])
+                    combined = image_rows or rows
+                    return json_response(
+                        self,
+                        {
+                            "rawText": text,
+                            "diagnostics": diagnostics,
+                            "rows": [row_to_payload(row) for row in aggregate_rows(combined)],
+                            "warnings": warnings,
+                        },
+                    )
+                finally:
+                    try:
+                        upload_path.unlink()
+                        upload_path.parent.rmdir()
+                    except OSError:
+                        pass
             if path == "/api/summary":
                 rows = [row_from_payload(item) for item in payload.get("rows", [])]
                 total = round(sum(row.amount for row in rows), 2)
                 return json_response(self, {"total": total, "upper": money_upper(total)})
+            if path == "/api/convert":
+                return json_response(self, convert_units(payload))
+            if path == "/api/settings":
+                settings = load_web_settings()
+                for key in ("templatePath", "outputRoot", "priceDbPath", "preferredPriceColumn"):
+                    if key in payload:
+                        settings[key] = str(payload.get(key) or "")
+                write_json(WEB_SETTINGS_PATH, settings)
+                reload_count = reload_fabric_records(settings["priceDbPath"])
+                settings["fabricCount"] = reload_count
+                return json_response(self, settings)
             if path == "/api/profiles/save":
                 customer = customer_from_payload(payload.get("customer") or {})
                 if not customer.name:
@@ -225,6 +369,12 @@ class ContractWebHandler(BaseHTTPRequestHandler):
                 data["updated_at"] = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 profiles = [item for item in profiles if item.get("name") != customer.name]
                 profiles.insert(0, data)
+                write_json(CUSTOMER_PROFILE_PATH, profiles)
+                return json_response(self, {"profiles": profiles})
+            if path == "/api/profiles/delete":
+                name = str(payload.get("name") or "")
+                profiles = read_json(CUSTOMER_PROFILE_PATH, [])
+                profiles = [item for item in profiles if item.get("name") != name]
                 write_json(CUSTOMER_PROFILE_PATH, profiles)
                 return json_response(self, {"profiles": profiles})
             if path == "/api/generate":
@@ -237,10 +387,11 @@ class ContractWebHandler(BaseHTTPRequestHandler):
                 for row in rows:
                     if row.amount <= 0 and row.qty_kg and row.unit_price:
                         row.amount = round(row.qty_kg * row.unit_price, 1)
-                output_root = Path(str(payload.get("outputRoot") or DEFAULT_CUSTOMER_ROOT))
+                settings = load_web_settings()
+                output_root = Path(str(payload.get("outputRoot") or settings["outputRoot"]))
                 output_dir = output_root / short_company_name(customer.name)
                 output_path, uppercase = generate_contract(
-                    template_path=str(payload.get("templatePath") or DEFAULT_TEMPLATE),
+                    template_path=str(payload.get("templatePath") or settings["templatePath"]),
                     output_dir=output_dir,
                     customer=customer,
                     rows=rows,
