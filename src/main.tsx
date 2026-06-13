@@ -280,6 +280,24 @@ function App() {
     }
   }
 
+  async function pasteClipboardImage() {
+    if (!navigator.clipboard || !("read" in navigator.clipboard)) {
+      setStatus("当前浏览器不支持直接读取剪贴板图片，请使用上传截图。");
+      return;
+    }
+    const items = await (navigator.clipboard as any).read();
+    for (const item of items) {
+      const imageType = item.types.find((type: string) => type.startsWith("image/"));
+      if (imageType) {
+        const blob = await item.getType(imageType);
+        const file = new File([blob], `clipboard-${Date.now()}.png`, { type: imageType });
+        await uploadOcr(file);
+        return;
+      }
+    }
+    setStatus("剪贴板里没有图片。请先截图复制，再点击粘贴剪贴板截图。");
+  }
+
   async function runConverter() {
     const result = await api<any>("/api/convert", {
       method: "POST",
@@ -392,6 +410,7 @@ function App() {
               <strong>选择截图识别</strong>
               <span>支持 PNG / JPG / BMP / WebP</span>
             </label>
+            <button className="secondary" onClick={pasteClipboardImage}>粘贴剪贴板截图</button>
           </div>
           <div className="panel page-card">
             <div className="section-title"><Archive size={18} /> 识别原文</div>
