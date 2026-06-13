@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.log
+backend/__pycache__/
+backend/*.pyc
+.env
+.backend.pid
+web-preview.png
