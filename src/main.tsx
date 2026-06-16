@@ -165,38 +165,98 @@ function demoFindRecord(fabricNo: string, color = "") {
   return exact || demoRecords.find((item) => item.fabric_no === fabricNo) || demoRecords[0];
 }
 
-function demoColor(raw: string) {
-  const match = raw.match(/#?\s*(\d{1,3})\s*(?:#|号)?\s*([\u4e00-\u9fa5]{0,4})/);
-  if (!match) return "";
-  const suffix = match[2] && match[2] !== "色" ? match[2] : "";
-  return `${match[1]}#${suffix}`;
+function normalizeDemoText(text: string) {
+  return (text || "")
+    .replace(/[０-９]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
+    .replace(/[，、；]/g, ",")
+    .replace(/[：]/g, ":")
+    .replace(/[＃]/g, "#")
+    .replace(/[×]/g, "x");
+}
+
+function extractDemoFabric(text: string) {
+  const normalized = normalizeDemoText(text);
+  const compact = normalized.replace(/\s+/g, "");
+  const labeled = compact.match(/(?:面料编号|编号|款号|货号|品号)[:：-]*([A-Za-z]?\d{3,5}[A-Za-z]?)/i)?.[1];
+  if (labeled) return labeled.toUpperCase();
+  const fabricPattern =
+    /(^|[^#A-Za-z0-9])([A-Za-z]?\d{3,5}[A-Za-z]?)(?![A-Za-z0-9])(?!\s*(?:公斤|千克|KG|kg|kgs|米|m|M|码|yard|yards|年|月|日|天|号))/gi;
+  for (const match of normalized.matchAll(fabricPattern)) {
+    const candidate = match[2];
+    const n = Number(candidate.replace(/[^\d]/g, ""));
+    if (n >= 1000 && n <= 99999) return candidate.toUpperCase();
+  }
+  return "6359";
+}
+
+function demoColor(number: string, suffix = "") {
+  const cleanSuffix = suffix.replace(/[号#\s]/g, "").replace(/色$/, "");
+  return `${number}#${cleanSuffix}`;
+}
+
+function demoRowFromItem(fabric: string, color: string, amount: number, unit: string, note = "在线演示识别"): DetailRow {
+  const record = demoFindRecord(fabric, color);
+  const quantification = record.quantification_value || 1;
+  const unitPrice = Number(record.unit_price || record.default_net_kg_price || record.net_price || 0);
+  const normalizedUnit = unit.toLowerCase();
+  const qty = /^(米|m|meter|meters)$/.test(normalizedUnit)
+    ? amount / quantification
+    : /^(码|yard|yards)$/.test(normalizedUnit)
+      ? amount / 1.0936132983377078 / quantification
+      : amount;
+  return {
+    fabric_no: fabric,
+    color,
+    composition: record.composition,
+    width_cm: record.width,
+    weight_gsm: record.weight,
+    unit_price: unitPrice,
+    qty_kg: Math.round(qty * 10) / 10,
+    amount: Math.round(qty * unitPrice * 10) / 10,
+    delivery_date: "",
+    remark: /米|m|meter|码|yard/i.test(unit) ? `${note}；已按量化换算KG` : note,
+  };
 }
 
 function demoParseChatText(text: string): { rows: DetailRow[]; warnings: string[] } {
-  const fabric = text.match(/(?<![#A-Za-z0-9])([A-Za-z]?\d{3,5}[A-Za-z]?)(?!\s*#)/)?.[1] || "6359";
-  const itemPattern = /(#?\s*\d{1,3}\s*(?:#|号)?\s*[\u4e00-\u9fa5]{0,4})\s*(\d+(?:\.\d+)?)\s*(公斤|千克|KG|kg|米|m|M|码|yard|YARD)?/g;
+  const normalized = normalizeDemoText(text);
+  const fabric = extractDemoFabric(normalized);
+  const kgUnit = "(?:公斤|千克|KG|KGS|kg|kgs)";
+  const anyUnit = "(?:公斤|千克|KG|KGS|kg|kgs|米|meter|meters|m|M|码|yard|yards|YARD|YARDS)";
+  const colorToken = "(?:#\\s*(\\d{1,3})\\s*(?:号)?|(\\d{1,3})\\s*#|(\\d{1,3})\\s*号)\\s*([\\u4e00-\\u9fa5]{0,6}?)";
+  const prefix = `(?:^|[\\s,;，、；@])(?:${fabric}\\s*)?`;
   const rows: DetailRow[] = [];
   const warnings: string[] = ["在线演示模式：识别结果来自浏览器内置规则，请以正式本地版生成为准。"];
-  for (const match of text.matchAll(itemPattern)) {
-    const color = demoColor(match[1]);
-    const amount = parseNumber(match[2]);
-    const unit = match[3] || "KG";
-    const record = demoFindRecord(fabric, color);
-    const quantification = record.quantification_value || 1;
-    const unitPrice = Number(record.unit_price || record.default_net_kg_price || record.net_price || 0);
-    const qty = /米|m|M/.test(unit) ? amount / quantification : (/码|yard|YARD/.test(unit) ? amount / 1.0936132983377078 / quantification : amount);
-    rows.push({
-      fabric_no: fabric,
-      color,
-      composition: record.composition,
-      width_cm: record.width,
-      weight_gsm: record.weight,
-      unit_price: unitPrice,
-      qty_kg: Math.round(qty * 10) / 10,
-      amount: Math.round(qty * unitPrice * 10) / 10,
-      delivery_date: text.includes("35天") ? "自动演示：35天后" : "",
-      remark: /米|码|yard|YARD/.test(unit) ? "在线演示：已按量化换算KG" : "在线演示识别",
-    });
+  const occupied: Array<[number, number]> = [];
+
+  const formulaPattern = new RegExp(
+    `${prefix}${colorToken}[\\s\\-_—–,:：]*\\d+(?:\\.\\d+)?\\s*${kgUnit}\\s*(?:[*xX]|乘以)?\\s*\\d+(?:\\.\\d+)?\\s*[%％]\\s*(?:=|＝|等于|最终|实用|实际)?\\s*(\\d+(?:\\.\\d+)?)\\s*${kgUnit}`,
+    "gi",
+  );
+  for (const match of normalized.matchAll(formulaPattern)) {
+    const colorNo = match[1] || match[2] || match[3] || "";
+    const color = demoColor(colorNo, match[4] || "");
+    const finalKg = parseNumber(match[5] || "");
+    if (!colorNo || !finalKg) continue;
+    rows.push(demoRowFromItem(fabric, color, finalKg, "KG", "在线演示识别：按损耗公式取最终KG"));
+    occupied.push([match.index || 0, (match.index || 0) + match[0].length]);
+  }
+
+  const itemPattern = new RegExp(`${prefix}${colorToken}\\s*(\\d+(?:\\.\\d+)?)\\s*(${anyUnit})(?![A-Za-z\\u4e00-\\u9fa5])`, "gi");
+  for (const match of normalized.matchAll(itemPattern)) {
+    const start = match.index || 0;
+    const end = start + match[0].length;
+    if (occupied.some(([a, b]) => start >= a && end <= b)) continue;
+    const colorNo = match[1] || match[2] || match[3] || "";
+    const color = demoColor(colorNo, match[4] || "");
+    const amount = parseNumber(match[5] || "");
+    const unit = match[6] || "KG";
+    if (!colorNo || !amount) continue;
+    rows.push(demoRowFromItem(fabric, color, amount, unit));
+  }
+
+  if (/(\d+)\s*天后/.test(normalized)) {
+    warnings.push("识别到相对发货日期，在线演示模式只做提醒；正式版会按当天日期计算。");
   }
   return { rows, warnings };
 }
