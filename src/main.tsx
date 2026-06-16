@@ -246,11 +246,14 @@ const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
   { key: "history", label: "合同记录", icon: <History size={16} /> },
 ];
 
-async function api<T>(path: string, options?: RequestInit): Promise<T> {
+async function api<T>(path: string, options?: RequestInit, timeoutMs = 1200): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
+    signal: controller.signal,
     headers: { "Content-Type": "application/json", ...(options?.headers || {}) },
-  });
+  }).finally(() => window.clearTimeout(timer));
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "请求失败");
   return data;
@@ -310,7 +313,7 @@ function App() {
       .catch(() => {
         const total = rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
         setSummary({ total, upper: "请连接本地 API 后查看人民币大写" });
-      });
+      }, 60000);
   }, [rows]);
 
   const missingCustomer = useMemo(() => {
@@ -478,7 +481,7 @@ function App() {
   async function uploadOcr(file: File) {
     try {
       const data = await fileToBase64(file);
-      const result = await api<any>("/api/ocr", { method: "POST", body: JSON.stringify({ filename: file.name, data, kind: ocrKind }) });
+      const result = await api<any>("/api/ocr", { method: "POST", body: JSON.stringify({ filename: file.name, data, kind: ocrKind }) }, 60000);
       setOcrRaw(result.rawText || "");
       if (ocrKind === "order") {
         setRows(result.rows || []);
