@@ -49,6 +49,18 @@ p {
   font-size: 14px;
 }
 
+.demo-banner {
+  display: inline-flex;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid #fedf89;
+  background: #fffaeb;
+  color: #9a6700;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
 .tabs {
   display: flex;
   gap: 8px;

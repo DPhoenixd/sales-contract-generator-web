@@ -88,6 +88,155 @@ const emptyRow: DetailRow = {
   remark: "",
 };
 
+const demoRecords: FabricRecord[] = [
+  {
+    fabric_no: "6359",
+    fabric_name: "极品奥地利兰精天丝",
+    color: "5#,13#,21#,25#,27#蓝色",
+    composition: "93.5%莱赛尔 6.5%氨纶",
+    width: "170",
+    weight: "190",
+    net_price: "98.6",
+    default_net_kg_price: "98.6",
+    quantification: "3.1米/公斤",
+    unit_price: 98.6,
+    quantification_value: 3.1,
+  },
+  {
+    fabric_no: "6228",
+    fabric_name: "天丝棉",
+    color: "23#玫瑰粉,25#酱紫,27#天蓝",
+    composition: "17%粘纤 37.6%棉 28.3%腈纶",
+    width: "175",
+    weight: "260",
+    net_price: "61.3",
+    default_net_kg_price: "61.3",
+    quantification: "2.6米/公斤",
+    unit_price: 61.3,
+    quantification_value: 2.6,
+  },
+];
+
+const demoProfiles: Customer[] = [
+  {
+    name: "浙江艺纺纺织品有限公司",
+    tax_id: "913304816661977198",
+    address: "浙江省嘉兴市海宁市周王庙镇桑梓南路16号",
+    phone: "0573-87939510",
+    bank: "中国银行海宁支行",
+    account: "364958338141",
+  },
+  {
+    name: "浙江绮贝智能家居用品有限公司",
+    tax_id: "91330521MAC7X1TE7A",
+    address: "浙江省湖州市德清县乾元镇华宝街288号",
+    phone: "13588449033",
+    bank: "德清农村商业银行乾元支行",
+    account: "201000327594857",
+  },
+];
+
+const demoHistory: HistoryItem[] = [
+  { time: "2026-06-13 10:18:00", customer: "浙江艺纺纺织品有限公司", contract_no: "RS-DEMO001", total: "220436.8", path: "在线演示模式不会写入真实文件" },
+];
+
+const demoOcrText = "@张腾 #25号酱紫色 1872公斤 #27 蓝色320公斤 @张腾";
+
+function todayContractNo() {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(2);
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `RS-${yy}${mm}${dd}001`;
+}
+
+function todayChineseDate() {
+  const now = new Date();
+  return `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`;
+}
+
+function parseNumber(value: string) {
+  const n = Number(String(value || "").replace(/[^\d.]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function demoFindRecord(fabricNo: string, color = "") {
+  const exact = demoRecords.find((item) => item.fabric_no === fabricNo && (!color || item.color.includes(color.replace("色", ""))));
+  return exact || demoRecords.find((item) => item.fabric_no === fabricNo) || demoRecords[0];
+}
+
+function demoColor(raw: string) {
+  const match = raw.match(/#?\s*(\d{1,3})\s*(?:#|号)?\s*([\u4e00-\u9fa5]{0,4})/);
+  if (!match) return "";
+  const suffix = match[2] && match[2] !== "色" ? match[2] : "";
+  return `${match[1]}#${suffix}`;
+}
+
+function demoParseChatText(text: string): { rows: DetailRow[]; warnings: string[] } {
+  const fabric = text.match(/(?<![#A-Za-z0-9])([A-Za-z]?\d{3,5}[A-Za-z]?)(?!\s*#)/)?.[1] || "6359";
+  const itemPattern = /(#?\s*\d{1,3}\s*(?:#|号)?\s*[\u4e00-\u9fa5]{0,4})\s*(\d+(?:\.\d+)?)\s*(公斤|千克|KG|kg|米|m|M|码|yard|YARD)?/g;
+  const rows: DetailRow[] = [];
+  const warnings: string[] = ["在线演示模式：识别结果来自浏览器内置规则，请以正式本地版生成为准。"];
+  for (const match of text.matchAll(itemPattern)) {
+    const color = demoColor(match[1]);
+    const amount = parseNumber(match[2]);
+    const unit = match[3] || "KG";
+    const record = demoFindRecord(fabric, color);
+    const quantification = record.quantification_value || 1;
+    const unitPrice = Number(record.unit_price || record.default_net_kg_price || record.net_price || 0);
+    const qty = /米|m|M/.test(unit) ? amount / quantification : (/码|yard|YARD/.test(unit) ? amount / 1.0936132983377078 / quantification : amount);
+    rows.push({
+      fabric_no: fabric,
+      color,
+      composition: record.composition,
+      width_cm: record.width,
+      weight_gsm: record.weight,
+      unit_price: unitPrice,
+      qty_kg: Math.round(qty * 10) / 10,
+      amount: Math.round(qty * unitPrice * 10) / 10,
+      delivery_date: text.includes("35天") ? "自动演示：35天后" : "",
+      remark: /米|码|yard|YARD/.test(unit) ? "在线演示：已按量化换算KG" : "在线演示识别",
+    });
+  }
+  return { rows, warnings };
+}
+
+function demoParseCustomerText(text: string): Customer {
+  const joined = text.replace(/\s+/g, "");
+  const company = joined.match(/([\u4e00-\u9fa5（）()]{4,40}(?:有限公司|有限责任公司|股份有限公司))/)?.[1] || "";
+  const tax = joined.match(/9[0-9A-Z]{17}/)?.[0] || "";
+  const phone = joined.match(/0\d{2,4}[-.]?\d{7,8}/)?.[0]?.replace(".", "-") || "";
+  const bank = joined.match(/([\u4e00-\u9fa5]{2,20}银行[\u4e00-\u9fa5]{1,20}支行)/)?.[1] || "";
+  const account = [...joined.matchAll(/\d{8,30}/g)].map((m) => m[0]).find((n) => n !== tax && !phone.replace("-", "").includes(n)) || "";
+  const address = joined.match(/((?:浙江省|广东省|上海市|北京市|江苏省|山东省|福建省|安徽省|河南省|四川省|重庆市|天津市)[\u4e00-\u9fa5A-Za-z0-9#号弄路街镇村省市区县园栋幢室（）()、-]{8,90}?号)/)?.[1] || "";
+  return { name: company, tax_id: tax, address, phone, bank, account };
+}
+
+function demoConvert(payload: { fabricNo: string; color: string; amount: string; unit: string; quantification: string; kgPrice: string; pieceWeight: string }) {
+  const record = demoFindRecord(payload.fabricNo || "6359", payload.color);
+  const quantification = Number(payload.quantification || record.quantification_value || 1);
+  const kgPrice = Number(payload.kgPrice || record.unit_price || record.default_net_kg_price || 0);
+  const amount = Number(payload.amount || 0);
+  const pieceWeight = Number(payload.pieceWeight || 0);
+  let kg = amount;
+  if (payload.unit === "meter") kg = amount / quantification;
+  if (payload.unit === "yard") kg = amount / 1.0936132983377078 / quantification;
+  if (payload.unit === "pieces") kg = pieceWeight ? amount * pieceWeight : 0;
+  const meter = kg * quantification;
+  const yard = meter * 1.0936132983377078;
+  return {
+    kg: Math.round(kg * 1000) / 1000,
+    meter: Math.round(meter * 1000) / 1000,
+    yard: Math.round(yard * 1000) / 1000,
+    pieces: pieceWeight ? Math.round((kg / pieceWeight) * 1000) / 1000 : 0,
+    kgPrice,
+    meterPrice: Math.round((kgPrice / quantification) * 1000) / 1000,
+    yardPrice: Math.round((kgPrice / quantification / 1.0936132983377078) * 1000) / 1000,
+    quantification,
+    matchedRecord: record,
+  };
+}
+
 const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
   { key: "generate", label: "合同生成", icon: <FileSpreadsheet size={16} /> },
   { key: "ocr", label: "截图识别", icon: <FileImage size={16} /> },
@@ -149,6 +298,7 @@ function App() {
   const [ocrKind, setOcrKind] = useState<"order" | "customer">("order");
   const [converter, setConverter] = useState({ fabricNo: "", color: "", amount: "1", unit: "kg", quantification: "", kgPrice: "", pieceWeight: "" });
   const [converterResult, setConverterResult] = useState<any>(null);
+  const [demoMode, setDemoMode] = useState(false);
 
   useEffect(() => {
     refreshDefaults();
@@ -176,43 +326,83 @@ function App() {
   }, [customer]);
 
   async function refreshDefaults() {
-    const data = await api<any>("/api/defaults");
-    setContractNo(data.contractNo);
-    setSignDate(data.signDate);
-    setSignPlace(data.signPlace);
-    setSettings({
-      templatePath: data.templatePath,
-      outputRoot: data.outputRoot,
-      priceDbPath: data.priceDbPath,
-      preferredPriceColumn: data.preferredPriceColumn,
-      fabricCount: data.fabricCount,
-    });
-    setProfiles(data.profiles || []);
-    setHistory(data.history || []);
-    setStatus(`已连接。产品数据库 ${data.fabricCount} 条，客户档案 ${data.profiles?.length || 0} 条。`);
+    try {
+      const data = await api<any>("/api/defaults");
+      setDemoMode(false);
+      setContractNo(data.contractNo);
+      setSignDate(data.signDate);
+      setSignPlace(data.signPlace);
+      setSettings({
+        templatePath: data.templatePath,
+        outputRoot: data.outputRoot,
+        priceDbPath: data.priceDbPath,
+        preferredPriceColumn: data.preferredPriceColumn,
+        fabricCount: data.fabricCount,
+      });
+      setProfiles(data.profiles || []);
+      setHistory(data.history || []);
+      setStatus(`已连接本地 API。产品数据库 ${data.fabricCount} 条，客户档案 ${data.profiles?.length || 0} 条。`);
+    } catch {
+      setDemoMode(true);
+      setContractNo(todayContractNo());
+      setSignDate(todayChineseDate());
+      setSignPlace("佛山");
+      setSettings({
+        templatePath: "在线演示模式不读取本地模板",
+        outputRoot: "在线演示模式不写入本地文件",
+        priceDbPath: "内置演示数据库",
+        preferredPriceColumn: "默认净布KG价",
+        fabricCount: demoRecords.length,
+      });
+      setProfiles(demoProfiles);
+      setHistory(demoHistory);
+      setStatus("在线演示模式：本地合同 API 未连接，识别/换算/客户档案使用浏览器内置示例逻辑。");
+    }
   }
 
   async function parseChat() {
-    const data = await api<{ rows: DetailRow[]; warnings: string[] }>("/api/parse-chat", {
-      method: "POST",
-      body: JSON.stringify({ text: chatText, priceColumn: settings.preferredPriceColumn }),
-    });
-    setRows(data.rows);
-    setWarnings(data.warnings || []);
-    setStatus(data.rows.length ? `已识别 ${data.rows.length} 条明细，请核对。` : "没有识别出明细，请补充面料编号、色号和数量。");
+    try {
+      const data = await api<{ rows: DetailRow[]; warnings: string[] }>("/api/parse-chat", {
+        method: "POST",
+        body: JSON.stringify({ text: chatText, priceColumn: settings.preferredPriceColumn }),
+      });
+      setRows(data.rows);
+      setWarnings(data.warnings || []);
+      setStatus(data.rows.length ? `已识别 ${data.rows.length} 条明细，请核对。` : "没有识别出明细，请补充面料编号、色号和数量。");
+    } catch {
+      setDemoMode(true);
+      const data = demoParseChatText(chatText);
+      setRows(data.rows);
+      setWarnings(data.warnings);
+      setStatus(data.rows.length ? `在线演示模式已识别 ${data.rows.length} 条明细。` : "在线演示模式没有识别出明细，请输入面料编号、色号和数量。");
+    }
   }
 
   async function parseCustomerText(source = customerText) {
-    const data = await api<{ customer: Customer }>("/api/parse-customer", { method: "POST", body: JSON.stringify({ text: source }) });
-    setCustomer((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(data.customer).filter(([, v]) => v)) } as Customer));
-    setStatus("客户资料已填入，请核对后保存或生成合同。");
+    try {
+      const data = await api<{ customer: Customer }>("/api/parse-customer", { method: "POST", body: JSON.stringify({ text: source }) });
+      setCustomer((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(data.customer).filter(([, v]) => v)) } as Customer));
+      setStatus("客户资料已填入，请核对后保存或生成合同。");
+    } catch {
+      setDemoMode(true);
+      const data = demoParseCustomerText(source);
+      setCustomer((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(data).filter(([, v]) => v)) } as Customer));
+      setStatus("在线演示模式已填入客户资料；正式生成请连接本地 API。");
+    }
   }
 
   async function searchFabric() {
-    const params = new URLSearchParams({ q: searchQuery, color: searchColor });
-    const data = await api<FabricRecord[]>(`/api/fabric/search?${params.toString()}`);
-    setMatches(data);
-    setStatus(`数据库匹配 ${data.length} 条结果。`);
+    try {
+      const params = new URLSearchParams({ q: searchQuery, color: searchColor });
+      const data = await api<FabricRecord[]>(`/api/fabric/search?${params.toString()}`);
+      setMatches(data);
+      setStatus(`数据库匹配 ${data.length} 条结果。`);
+    } catch {
+      setDemoMode(true);
+      const data = demoRecords.filter((item) => (!searchQuery || item.fabric_no.includes(searchQuery)) && (!searchColor || item.color.includes(searchColor)));
+      setMatches(data);
+      setStatus(`在线演示模式匹配 ${data.length} 条演示数据。`);
+    }
   }
 
   function addRecord(record: FabricRecord) {
@@ -242,41 +432,81 @@ function App() {
   }
 
   async function saveProfile() {
-    const data = await api<{ profiles: Customer[] }>("/api/profiles/save", { method: "POST", body: JSON.stringify({ customer }) });
-    setProfiles(data.profiles || []);
-    setStatus("客户档案已保存。");
+    try {
+      const data = await api<{ profiles: Customer[] }>("/api/profiles/save", { method: "POST", body: JSON.stringify({ customer }) });
+      setProfiles(data.profiles || []);
+      setStatus("客户档案已保存。");
+    } catch {
+      setDemoMode(true);
+      setProfiles((prev) => [customer, ...prev.filter((item) => item.name !== customer.name)]);
+      setStatus("在线演示模式：客户档案已临时保存到当前浏览器页面，刷新后不会保留。");
+    }
   }
 
   async function deleteProfile(name: string) {
-    const data = await api<{ profiles: Customer[] }>("/api/profiles/delete", { method: "POST", body: JSON.stringify({ name }) });
-    setProfiles(data.profiles || []);
-    setStatus("客户档案已删除。");
+    try {
+      const data = await api<{ profiles: Customer[] }>("/api/profiles/delete", { method: "POST", body: JSON.stringify({ name }) });
+      setProfiles(data.profiles || []);
+      setStatus("客户档案已删除。");
+    } catch {
+      setDemoMode(true);
+      setProfiles((prev) => prev.filter((item) => item.name !== name));
+      setStatus("在线演示模式：已从当前页面临时删除客户档案。");
+    }
   }
 
   async function generateContract() {
-    const data = await api<{ path: string; downloadUrl: string; uppercase: string; total: number }>("/api/generate", {
-      method: "POST",
-      body: JSON.stringify({ customer, rows, contractNo, signDate, signPlace, outputRoot: settings.outputRoot, templatePath: settings.templatePath }),
-    });
-    setDownloadUrl(`${API_BASE}${data.downloadUrl}`);
-    setSummary({ total: data.total, upper: data.uppercase });
-    setStatus(`合同已生成并尝试自动打开：${data.path}`);
-    await refreshDefaults();
+    try {
+      const data = await api<{ path: string; downloadUrl: string; uppercase: string; total: number }>("/api/generate", {
+        method: "POST",
+        body: JSON.stringify({ customer, rows, contractNo, signDate, signPlace, outputRoot: settings.outputRoot, templatePath: settings.templatePath }),
+      });
+      setDownloadUrl(`${API_BASE}${data.downloadUrl}`);
+      setSummary({ total: data.total, upper: data.uppercase });
+      setStatus(`合同已生成并尝试自动打开：${data.path}`);
+      await refreshDefaults();
+    } catch {
+      setDemoMode(true);
+      const preview = { mode: "online-demo", contractNo, signDate, signPlace, customer, rows, total: summary.total, note: "在线演示模式不会生成真实Excel合同；正式合同请连接本地API。" };
+      const blob = new Blob([JSON.stringify(preview, null, 2)], { type: "application/json;charset=utf-8" });
+      setDownloadUrl(URL.createObjectURL(blob));
+      setHistory((prev) => [{ time: new Date().toLocaleString("zh-CN"), customer: customer.name || "演示客户", contract_no: contractNo, total: String(summary.total), path: "在线演示预览" }, ...prev]);
+      setStatus("在线演示模式已生成预览文件。正式 Excel 合同需要运行本地 Python 后端。");
+    }
   }
 
   async function uploadOcr(file: File) {
-    const data = await fileToBase64(file);
-    const result = await api<any>("/api/ocr", { method: "POST", body: JSON.stringify({ filename: file.name, data, kind: ocrKind }) });
-    setOcrRaw(result.rawText || "");
-    if (ocrKind === "order") {
-      setRows(result.rows || []);
-      setWarnings(result.warnings || []);
-      setActiveTab("generate");
-      setStatus(`截图识别完成，生成 ${result.rows?.length || 0} 条明细。`);
-    } else {
-      setCustomer((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(result.customer || {}).filter(([, v]) => v)) } as Customer));
-      setActiveTab("customers");
-      setStatus("客户截图识别完成，请核对客户档案。");
+    try {
+      const data = await fileToBase64(file);
+      const result = await api<any>("/api/ocr", { method: "POST", body: JSON.stringify({ filename: file.name, data, kind: ocrKind }) });
+      setOcrRaw(result.rawText || "");
+      if (ocrKind === "order") {
+        setRows(result.rows || []);
+        setWarnings(result.warnings || []);
+        setActiveTab("generate");
+        setStatus(`截图识别完成，生成 ${result.rows?.length || 0} 条明细。`);
+      } else {
+        setCustomer((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(result.customer || {}).filter(([, v]) => v)) } as Customer));
+        setActiveTab("customers");
+        setStatus("客户截图识别完成，请核对客户档案。");
+      }
+    } catch {
+      setDemoMode(true);
+      const simulatedText = ocrKind === "order"
+        ? demoOcrText
+        : "公司名称：浙江艺纺纺织品有限公司\n地址：浙江省嘉兴市海宁市周王庙镇桑梓南路16号\n电话：0573-87939510\n开户行：中国银行海宁支行\n账号：364958338141\n税号：913304816661977198";
+      setOcrRaw(`在线演示模式：浏览器版没有真实 Windows OCR 后端，以下为模拟识别结果。\n\n${simulatedText}`);
+      if (ocrKind === "order") {
+        const data = demoParseChatText(`6359, ${simulatedText}`);
+        setRows(data.rows);
+        setWarnings(data.warnings);
+        setActiveTab("generate");
+        setStatus("在线演示模式已模拟截图识别并生成明细。正式OCR请运行本地API。");
+      } else {
+        setCustomer((prev) => ({ ...prev, ...demoParseCustomerText(simulatedText) }));
+        setActiveTab("customers");
+        setStatus("在线演示模式已模拟客户截图识别。正式OCR请运行本地API。");
+      }
     }
   }
 
@@ -299,26 +529,39 @@ function App() {
   }
 
   async function runConverter() {
-    const result = await api<any>("/api/convert", {
-      method: "POST",
-      body: JSON.stringify({
-        fabricNo: converter.fabricNo,
-        color: converter.color,
-        amount: Number(converter.amount || 0),
-        unit: converter.unit,
-        quantification: Number(converter.quantification || 0),
-        kgPrice: Number(converter.kgPrice || 0),
-        pieceWeight: Number(converter.pieceWeight || 0),
-      }),
-    });
-    setConverterResult(result);
-    setConverter((prev) => ({ ...prev, quantification: String(result.quantification || prev.quantification), kgPrice: String(result.kgPrice || prev.kgPrice) }));
+    try {
+      const result = await api<any>("/api/convert", {
+        method: "POST",
+        body: JSON.stringify({
+          fabricNo: converter.fabricNo,
+          color: converter.color,
+          amount: Number(converter.amount || 0),
+          unit: converter.unit,
+          quantification: Number(converter.quantification || 0),
+          kgPrice: Number(converter.kgPrice || 0),
+          pieceWeight: Number(converter.pieceWeight || 0),
+        }),
+      });
+      setConverterResult(result);
+      setConverter((prev) => ({ ...prev, quantification: String(result.quantification || prev.quantification), kgPrice: String(result.kgPrice || prev.kgPrice) }));
+    } catch {
+      setDemoMode(true);
+      const result = demoConvert(converter);
+      setConverterResult(result);
+      setConverter((prev) => ({ ...prev, fabricNo: prev.fabricNo || "6359", quantification: String(result.quantification), kgPrice: String(result.kgPrice) }));
+      setStatus("在线演示模式已完成换算。正式数据库换算请连接本地API。");
+    }
   }
 
   async function saveSettings() {
-    const data = await api<WebSettings>("/api/settings", { method: "POST", body: JSON.stringify(settings) });
-    setSettings(data);
-    setStatus(`设置已保存，数据库 ${data.fabricCount || 0} 条。`);
+    try {
+      const data = await api<WebSettings>("/api/settings", { method: "POST", body: JSON.stringify(settings) });
+      setSettings(data);
+      setStatus(`设置已保存，数据库 ${data.fabricCount || 0} 条。`);
+    } catch {
+      setDemoMode(true);
+      setStatus("在线演示模式：设置已在页面中临时更新；正式保存需要连接本地API。");
+    }
   }
 
   return (
@@ -328,6 +571,7 @@ function App() {
           <div className="eyebrow">Web Preview</div>
           <h1>销售合同生成工具</h1>
           <p>{status}</p>
+          {demoMode && <div className="demo-banner">在线演示模式：按钮可演示，但真实 Excel 生成、真实 OCR、真实数据库更新需要运行本地后端。</div>}
         </div>
         <button className="ghost" onClick={refreshDefaults}><RefreshCw size={16} /> 刷新数据</button>
       </header>
@@ -381,7 +625,7 @@ function App() {
             <div className="section-title"><CheckCircle2 size={18} /> 生成合同</div>
             <div className="metric"><span>金额合计</span><strong>¥{money(summary.total)}</strong><small>{summary.upper}</small></div>
             <button className="primary" onClick={generateContract}>生成合同</button>
-            {downloadUrl && <a className="download" href={downloadUrl}>下载刚生成的合同</a>}
+            {downloadUrl && <a className="download" href={downloadUrl} download={demoMode ? "合同演示预览.json" : undefined}>下载刚生成的合同</a>}
             <label>合同编号</label><input value={contractNo} onChange={(e) => setContractNo(e.target.value)} />
             <label>签订时间</label><input value={signDate} onChange={(e) => setSignDate(e.target.value)} />
             <label>签订地点</label><input value={signPlace} onChange={(e) => setSignPlace(e.target.value)} />
