@@ -6,3 +6,4 @@ backend/*.pyc
 .env
 .backend.pid
 web-preview.png
+pages-demo.png
